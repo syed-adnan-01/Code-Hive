@@ -137,8 +137,12 @@ export const initCollabServer = (httpServer) => {
       const origin = request.headers.origin;
       const allowedOriginsEnv = process.env.ALLOWED_ORIGINS;
       if (origin && allowedOriginsEnv) {
-        const allowed = allowedOriginsEnv.split(',').map((o) => o.trim());
-        if (!allowed.includes(origin)) {
+        const allowed = allowedOriginsEnv
+          .split(',')
+          .map((o) => o.trim().replace(/\/+$/, ''))
+          .filter(Boolean);
+        const normalizedOrigin = origin.replace(/\/+$/, '');
+        if (allowed.length > 0 && !allowed.includes(normalizedOrigin)) {
           console.warn(`[Collab Security] Rejected WebSocket upgrade from unauthorized origin: ${origin}`);
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();

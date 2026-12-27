@@ -13,9 +13,16 @@ export const verifyFirebaseToken = async (req, res, next) => {
 
   const idToken = authHeader.split('Bearer ')[1];
   const tokenClean = idToken ? idToken.trim() : '';
+  const isStrictProduction = process.env.NODE_ENV === 'production' && isFirebaseAdminInitialized;
 
-  // 1. Explicit demo/test tokens (e.g. demo-alice-token, demo-owner_xxx-token, demo-admin-token)
+  // 1. Explicit demo/test tokens (disabled in strict production)
   if (tokenClean.startsWith('demo-')) {
+    if (isStrictProduction) {
+      return res.status(401).json({
+        success: false,
+        error: 'Demo authentication tokens are disabled in production.',
+      });
+    }
     const match = tokenClean.match(/^demo-([a-zA-Z0-9_-]+?)(?:-token)?$/);
     let uid = 'demo-user-uid';
     let name = 'Demo Hive Developer';
@@ -77,43 +84,52 @@ export const verifyFirebaseToken = async (req, res, next) => {
 
       return next();
     } catch (adminError) {
+      if (isStrictProduction) {
+        console.warn('Firebase Admin verifyIdToken rejected token in production:', adminError.message);
+        return res.status(401).json({
+          success: false,
+          error: 'Invalid or expired authentication token.',
+        });
+      }
       console.warn('Firebase Admin verifyIdToken error, attempting JWT payload extraction:', adminError.message);
     }
   }
 
-  // 3. Fallback: Parse decoded JWT payload so distinct Google/Firebase users never collide
-  try {
-    const parts = tokenClean.split('.');
-    if (parts.length === 3) {
-      const payloadJson = Buffer.from(parts[1], 'base64').toString('utf8');
-      const payload = JSON.parse(payloadJson);
-      const uid = payload.user_id || payload.sub;
+  // 3. Dev fallback: Parse decoded JWT payload when Firebase Admin SDK is not initialized
+  if (!isStrictProduction) {
+    try {
+      const parts = tokenClean.split('.');
+      if (parts.length === 3) {
+        const payloadJson = Buffer.from(parts[1], 'base64').toString('utf8');
+        const payload = JSON.parse(payloadJson);
+        const uid = payload.user_id || payload.sub;
 
-      if (uid) {
-        const displayName = payload.name || payload.displayName || (payload.email ? payload.email.split('@')[0] : 'Hive Developer');
-        req.user = {
-          ...payload,
-          uid,
-          email: payload.email || `${uid}@codehive.dev`,
-          name: displayName,
-          displayName,
-          photoURL: payload.picture || payload.photoURL || null,
-          isDemoUser: false,
-          admin: Boolean(payload.admin),
-        };
+        if (uid) {
+          const displayName = payload.name || payload.displayName || (payload.email ? payload.email.split('@')[0] : 'Hive Developer');
+          req.user = {
+            ...payload,
+            uid,
+            email: payload.email || `${uid}@codehive.dev`,
+            name: displayName,
+            displayName,
+            photoURL: payload.picture || payload.photoURL || null,
+            isDemoUser: false,
+            admin: Boolean(payload.admin),
+          };
 
-        if (await isUserDisabled(uid)) {
-          return res.status(403).json({
-            success: false,
-            error: 'Account disabled. Access revoked by administrator.',
-          });
+          if (await isUserDisabled(uid)) {
+            return res.status(403).json({
+              success: false,
+              error: 'Account disabled. Access revoked by administrator.',
+            });
+          }
+
+          return next();
         }
-
-        return next();
       }
+    } catch (jwtErr) {
+      console.warn('JWT fallback decode error:', jwtErr.message);
     }
-  } catch (jwtErr) {
-    console.warn('JWT fallback decode error:', jwtErr.message);
   }
 
   return res.status(401).json({
