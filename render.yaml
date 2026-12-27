@@ -20,7 +20,7 @@ services:
         sync: false
       - key: FIREBASE_PRIVATE_KEY
         sync: false
-      - key: RAPIDAPI_KEY
+      - key: ONLINECOMPILER_API_KEY
         sync: false
       - key: GEMINI_API_KEY
         sync: false

@@ -106,7 +106,88 @@ const runSimulatedCode = async ({ source_code, language_id, stdin }) => {
   };
 };
 
+const ONLINECOMPILER_MAP = {
+  63: 'nodejs-24', // JavaScript (Node.js)
+  71: 'python-3.14', // Python 3
+  54: 'g++-15', // C++
+  50: 'gcc-15', // C
+  62: 'openjdk-25', // Java
+  74: 'typescript-deno', // TypeScript
+  60: 'go-1.26', // Go
+  73: 'rust-1.93', // Rust
+};
+
+const executeOnlineCompilerCode = async ({ source_code, language_id, stdin, apiKey }) => {
+  const compiler = ONLINECOMPILER_MAP[Number(language_id)];
+  if (!compiler) {
+    console.warn(`OnlineCompiler does not have a mapped compiler for language ID ${language_id}, falling back to simulation.`);
+    return runSimulatedCode({ source_code, language_id, stdin });
+  }
+
+  const baseUrl = (process.env.ONLINECOMPILER_API_URL || 'https://api.onlinecompiler.io').replace(/\/+$/, '');
+  const endpoint = `${baseUrl}/api/run-code-sync/`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: apiKey.trim(),
+    },
+    body: JSON.stringify({
+      compiler,
+      code: source_code || '',
+      input: stdin || '',
+    }),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.warn(`OnlineCompiler API HTTP ${response.status}, falling back to simulation:`, errorText);
+    return runSimulatedCode({ source_code, language_id, stdin });
+  }
+
+  const data = await response.json();
+  const exitCode = Number(data.exit_code);
+
+  let status;
+  if (exitCode === 0 || data.status === 'success') {
+    status = { id: 3, description: 'Accepted' };
+  } else if (exitCode === 124) {
+    status = { id: 5, description: 'Time Limit Exceeded' };
+  } else if (exitCode === 137) {
+    status = { id: 11, description: 'Memory Limit Exceeded' };
+  } else {
+    status = { id: 11, description: 'Runtime / Compilation Error' };
+  }
+
+  return {
+    token: `oc-${Date.now()}`,
+    status,
+    stdout: truncateOutput(data.output || null),
+    stderr: truncateOutput(data.error || null),
+    compile_output: null,
+    time: String(data.time || '0.000'),
+    memory: Number(data.memory) || 0,
+    isSimulation: false,
+    provider: 'onlinecompiler.io',
+  };
+};
+
 export const executeJudge0Code = async ({ source_code, language_id, stdin }) => {
+  const onlineCompilerKey = process.env.ONLINECOMPILER_API_KEY;
+  if (onlineCompilerKey && onlineCompilerKey !== 'your-onlinecompiler-api-key') {
+    try {
+      return await executeOnlineCompilerCode({
+        source_code,
+        language_id,
+        stdin,
+        apiKey: onlineCompilerKey,
+      });
+    } catch (err) {
+      console.warn('OnlineCompiler request failed, falling back to next runner:', err.message);
+    }
+  }
+
   const rapidApiKey = process.env.RAPIDAPI_KEY || process.env.JUDGE0_API_KEY;
   const rapidApiHost = process.env.RAPIDAPI_HOST || 'judge0-ce.p.rapidapi.com';
   const apiUrl = process.env.JUDGE0_API_URL || 'https://judge0-ce.p.rapidapi.com';
@@ -118,7 +199,7 @@ export const executeJudge0Code = async ({ source_code, language_id, stdin }) => 
   );
 
   if (!isRapidConfigured) {
-    console.log('ℹ️ Judge0 RapidAPI key not set. Using safe local execution sandbox.');
+    console.log('ℹ️ Code execution API key not set. Using safe local execution sandbox.');
     return runSimulatedCode({ source_code, language_id, stdin });
   }
 
