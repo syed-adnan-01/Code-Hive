@@ -57,7 +57,22 @@ export const getUidForRoom = (roomId, currentUser) => {
   return `demo-collab_${tabId}-uid`;
 };
 
-// 1. Create a new collaboration room
+const parseJsonResponse = async (res, fallbackError) => {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (res.status === 404) {
+      throw new Error('Backend API route not found (404). Restart your backend server to load the latest changes.');
+    }
+    throw new Error(`${fallbackError} (HTTP ${res.status})`);
+  }
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || fallbackError);
+  }
+  return data;
+};
+
+// 1. Create a new collaboration room / workspace
 export const createRoomAPI = async ({ name, language_id, linkAccess, idToken }) => {
   const headers = { 'Content-Type': 'application/json' };
   if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
@@ -66,17 +81,66 @@ export const createRoomAPI = async ({ name, language_id, linkAccess, idToken }) 
     method: 'POST',
     headers,
     body: JSON.stringify({
-      name: name || 'CodeHive Collaboration Room',
+      name: name || 'CodeHive Workspace',
       language_id: Number(language_id) || 63,
       linkAccess: linkAccess || 'editor',
     }),
   });
 
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to create room.');
-  }
+  const data = await parseJsonResponse(res, 'Failed to create room.');
   return data.room;
+};
+
+// 1a. Create a pre-populated sample workspace with runnable multi-language files
+export const createSampleWorkspaceAPI = async (idToken) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+
+  const res = await fetch(`${BACKEND_URL}/api/rooms/sample`, {
+    method: 'POST',
+    headers,
+  });
+
+  const data = await parseJsonResponse(res, 'Failed to create sample workspace.');
+  return data.room;
+};
+
+// 1b. List all workspaces belonging to or shared with the current user
+export const listRoomsAPI = async (idToken) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+
+  const res = await fetch(`${BACKEND_URL}/api/rooms`, { headers });
+  const data = await parseJsonResponse(res, 'Failed to load workspaces.');
+  return data.rooms || [];
+};
+
+// 1c. Rename or update workspace metadata (owner only)
+export const updateRoomAPI = async (roomId, updates, idToken) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+
+  const res = await fetch(`${BACKEND_URL}/api/rooms/${roomId}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(updates),
+  });
+
+  const data = await parseJsonResponse(res, 'Failed to update workspace.');
+  return data.room;
+};
+
+// 1d. Delete workspace (owner only)
+export const deleteRoomAPI = async (roomId, idToken) => {
+  const headers = { 'Content-Type': 'application/json' };
+  if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+
+  const res = await fetch(`${BACKEND_URL}/api/rooms/${roomId}`, {
+    method: 'DELETE',
+    headers,
+  });
+
+  return await parseJsonResponse(res, 'Failed to delete workspace.');
 };
 
 // 2. Fetch room details
@@ -133,6 +197,7 @@ export const getRandomColor = () => {
 export const setupHocuspocusCollab = ({
   roomId,
   ticket,
+  getToken,
   user,
   role,
   onStatusChange,
@@ -140,11 +205,24 @@ export const setupHocuspocusCollab = ({
   onPeersChange,
 }) => {
   const ydoc = new Y.Doc();
+  let initialTicket = ticket || null;
+
+  const resolveToken = async () => {
+    if (initialTicket) {
+      const t = initialTicket;
+      initialTicket = null;
+      return t;
+    }
+    if (typeof getToken === 'function') {
+      return await getToken();
+    }
+    return ticket || '';
+  };
 
   const provider = new HocuspocusProvider({
     url: WS_URL,
     name: roomId,
-    token: ticket,
+    token: resolveToken,
     document: ydoc,
 
     onStatus: ({ status }) => {

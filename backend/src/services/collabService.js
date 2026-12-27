@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import { verifyAndConsumeTicket } from './ticketService.js';
 import { getRoom, updateRoomSnapshot } from './roomService.js';
 import { getLanguageById, getLanguageByFilename } from '../config/languages.js';
+import { FILE_LIMITS } from '../config/envConfig.js';
 import { handleTerminalUpgrade } from './terminalService.js';
 
 let hocuspocusInstance = null;
@@ -106,7 +107,7 @@ export const initCollabServer = (httpServer) => {
 
   // WebSocket adapter powered by crossws
   crosswsAdapter = crossws({
-    serverOptions: { maxPayload: 1024 * 1024 },
+    serverOptions: { maxPayload: FILE_LIMITS.SNAPSHOT_MAX_BYTES },
     hooks: {
       open: (peer) => {
         const clientConnection = hocuspocusInstance.handleConnection(

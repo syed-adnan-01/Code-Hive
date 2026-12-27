@@ -254,7 +254,8 @@ export const getLanguageByExtension = (ext) => {
 
 export const getLanguageByFilename = (filename) => {
   if (!filename || typeof filename !== 'string') return null;
-  const parts = filename.split('.');
+  const baseName = filename.split('/').pop();
+  const parts = baseName.split('.');
   if (parts.length < 2) return null;
   const ext = parts.pop();
   return getLanguageByExtension(ext);

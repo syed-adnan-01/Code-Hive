@@ -31,10 +31,10 @@ export const AI_LIMITS = {
 };
 
 export const FILE_LIMITS = {
-  MAX_FILES_PER_ROOM: 20,
-  MAX_FILE_BYTES: 100 * 1024, // 100 KB per file
-  MAX_TOTAL_WORKSPACE_BYTES: 400 * 1024, // 400 KB total code cap
-  MAX_FILENAME_LENGTH: 64,
-  SNAPSHOT_WARNING_BYTES: 700 * 1024, // 700 KB warning threshold
-  SNAPSHOT_MAX_BYTES: 1020 * 1024, // 1 MiB hard cap (matches WebSocket maxPayload)
+  MAX_FILES_PER_ROOM: 150,
+  MAX_FILE_BYTES: 250 * 1024, // 250 KB per file
+  MAX_TOTAL_WORKSPACE_BYTES: 3 * 1024 * 1024, // 3 MB total code cap
+  MAX_FILENAME_LENGTH: 200, // supports nested relative paths (e.g. src/components/App.jsx)
+  SNAPSHOT_WARNING_BYTES: 6 * 1024 * 1024, // 6 MB warning threshold
+  SNAPSHOT_MAX_BYTES: 8 * 1024 * 1024, // 8 MB hard cap (well under MongoDB 16 MB doc limit)
 };

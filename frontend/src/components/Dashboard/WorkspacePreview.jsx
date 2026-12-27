@@ -16,6 +16,10 @@ import { SUPPORTED_LANGUAGES, getLanguageById, getLanguageByFilename } from '../
 import { runCodeAPI, fetchRunHistoryAPI } from '../../services/runService';
 import {
   createRoomAPI,
+  createSampleWorkspaceAPI,
+  listRoomsAPI,
+  updateRoomAPI,
+  deleteRoomAPI,
   getRoomAPI,
   getRoomTicketAPI,
   setupHocuspocusCollab,
@@ -47,6 +51,7 @@ import {
   MessageSquare,
   Video,
   Mail,
+  Trash2,
 } from 'lucide-react';
 
 export const WorkspacePreview = () => {
@@ -86,6 +91,9 @@ export const WorkspacePreview = () => {
   const [isRoomModalOpen, setIsRoomModalOpen] = useState(false);
   const [isShareCopied, setIsShareCopied] = useState(false);
   const [roomActionLoading, setRoomActionLoading] = useState(false);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const [workspacesError, setWorkspacesError] = useState('');
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
 
   // WebRTC Audio/Video Call state (Week D)
@@ -193,8 +201,29 @@ export const WorkspacePreview = () => {
     window.history.replaceState({}, '', url.toString());
   }, [code, selectedLanguage]);
 
-  // Connect to a collaboration room
-  const connectToRoom = useCallback(async (roomId) => {
+  // Load all workspaces for the current user (always use owner identity in demo mode so list stays consistent)
+  const loadWorkspaces = useCallback(async () => {
+    setWorkspacesLoading(true);
+    setWorkspacesError('');
+    try {
+      const idToken = await getAuthTokenForRoom(null, currentUser);
+      const list = await listRoomsAPI(idToken);
+      setWorkspaces(list);
+    } catch (err) {
+      console.warn('Could not load workspaces:', err.message);
+      setWorkspacesError(err.message || 'Could not load workspaces.');
+    } finally {
+      setWorkspacesLoading(false);
+    }
+  }, [currentUser]);
+
+  // Auto-load saved workspaces on mount and when signed-in user changes
+  useEffect(() => {
+    loadWorkspaces();
+  }, [loadWorkspaces]);
+
+  // Connect to a collaboration room / workspace (optionally importing initial files cleanly on sync)
+  const connectToRoom = useCallback(async (roomId, initialFiles = null) => {
     setRoomActionLoading(true);
     leaveRoom();
 
@@ -218,10 +247,18 @@ export const WorkspacePreview = () => {
 
       setCollabStatus('connecting');
 
-      // 3. Connect to Hocuspocus with Ticket
-      const collab = setupHocuspocusCollab({
+      let didSeedInitialFiles = false;
+      let collab = null;
+
+      // 3. Connect to Hocuspocus with fresh-ticket callback so reconnects never fail on expired tickets
+      collab = setupHocuspocusCollab({
         roomId,
         ticket,
+        getToken: async () => {
+          const freshAuthToken = await getAuthTokenForRoom(roomId, currentUser);
+          const freshTicketRes = await getRoomTicketAPI(roomId, freshAuthToken);
+          return freshTicketRes.ticket;
+        },
         user: currentUser,
         role: room.userRole || 'editor',
         onStatusChange: (status) => {
@@ -232,6 +269,53 @@ export const WorkspacePreview = () => {
         },
         onSynced: () => {
           setCollabStatus('connected');
+
+          if (
+            !didSeedInitialFiles &&
+            Array.isArray(initialFiles) &&
+            initialFiles.length > 0 &&
+            collab?.filesMap &&
+            collab?.ydoc
+          ) {
+            didSeedInitialFiles = true;
+            const now = Date.now();
+            let firstId = null;
+            let firstName = '';
+            let firstYText = null;
+
+            collab.ydoc.transact(() => {
+              // Remove boilerplate starter main file when importing a project folder
+              if (collab.filesMap.has('main') && collab.filesMap.size === 1) {
+                collab.filesMap.delete('main');
+              }
+
+              initialFiles.forEach((entry, idx) => {
+                const fileId = `file_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+                const fileMap = new Y.Map();
+                fileMap.set('id', fileId);
+                fileMap.set('name', entry.name);
+                const text = new Y.Text();
+                text.insert(0, entry.content || '');
+                fileMap.set('text', text);
+                fileMap.set('createdAt', now);
+                fileMap.set('updatedAt', now);
+                collab.filesMap.set(fileId, fileMap);
+
+                if (idx === 0) {
+                  firstId = fileId;
+                  firstName = entry.name;
+                  firstYText = text;
+                }
+              });
+            });
+
+            if (firstId) {
+              setActiveFileId(firstId);
+              setCollabYText(firstYText);
+              const lang = getLanguageByFilename(firstName);
+              if (lang) setSelectedLanguage(lang);
+            }
+          }
         },
       });
 
@@ -315,7 +399,7 @@ export const WorkspacePreview = () => {
     }
   }, [currentUser, leaveRoom]);
 
-  // Handle Create Room
+  // Handle Create Room / Workspace
   const handleCreateRoom = async ({ name, language_id, linkAccess }) => {
     const idToken = await getAuthTokenForRoom(null, currentUser);
 
@@ -327,7 +411,56 @@ export const WorkspacePreview = () => {
     });
 
     markTabRoomAsCreated(room.id);
+    setWorkspaces((prev) => [{ ...room, userRole: 'owner' }, ...prev.filter((w) => w.id !== room.id)]);
     await connectToRoom(room.id);
+    loadWorkspaces();
+  };
+
+  // Create a brand-new isolated workspace populated with an uploaded project folder
+  const handleCreateWorkspaceWithFiles = async ({ name, files: importedFiles, language_id }) => {
+    const idToken = await getAuthTokenForRoom(null, currentUser);
+
+    const room = await createRoomAPI({
+      name: name || 'Imported Project',
+      language_id: language_id || 63,
+      linkAccess: 'editor',
+      idToken,
+    });
+
+    markTabRoomAsCreated(room.id);
+    setWorkspaces((prev) => [{ ...room, userRole: 'owner' }, ...prev.filter((w) => w.id !== room.id)]);
+    await connectToRoom(room.id, importedFiles);
+    loadWorkspaces();
+  };
+
+  // Create a pre-populated sample workspace with runnable code across languages
+  const handleCreateSampleWorkspace = async () => {
+    const idToken = await getAuthTokenForRoom(null, currentUser);
+    const room = await createSampleWorkspaceAPI(idToken);
+    markTabRoomAsCreated(room.id);
+    setWorkspaces((prev) => [{ ...room, userRole: 'owner' }, ...prev.filter((w) => w.id !== room.id)]);
+    await connectToRoom(room.id);
+    loadWorkspaces();
+  };
+
+  // Rename an owned workspace
+  const handleRenameWorkspace = async (roomId, newName) => {
+    const idToken = await getAuthTokenForRoom(null, currentUser);
+    const updated = await updateRoomAPI(roomId, { name: newName }, idToken);
+    setWorkspaces((prev) => prev.map((w) => (w.id === roomId ? { ...w, ...updated } : w)));
+    if (currentRoom?.id === roomId) {
+      setCurrentRoom((prev) => (prev ? { ...prev, name: updated.name } : prev));
+    }
+  };
+
+  // Delete an owned workspace
+  const handleDeleteWorkspace = async (roomId) => {
+    const idToken = await getAuthTokenForRoom(null, currentUser);
+    await deleteRoomAPI(roomId, idToken);
+    setWorkspaces((prev) => prev.filter((w) => w.id !== roomId));
+    if (currentRoom?.id === roomId) {
+      leaveRoom();
+    }
   };
 
   // Handle Share Room link copy
@@ -468,7 +601,7 @@ export const WorkspacePreview = () => {
     }
   }, [activeFileId, files, handleSelectFile, userRole]);
 
-  // Handle uploading a file
+  // Handle uploading a single file
   const handleUploadFile = useCallback((name, content) => {
     if (userRole === 'viewer') return;
     const lang = getLanguageByFilename(name);
@@ -501,6 +634,70 @@ export const WorkspacePreview = () => {
       setActiveFileId(fileId);
       setCode(content);
       if (lang) setSelectedLanguage(lang);
+    }
+  }, [userRole]);
+
+  // Handle batch uploading multiple files / folders in a single transaction
+  const handleUploadFiles = useCallback((entries = []) => {
+    if (userRole === 'viewer' || !Array.isArray(entries) || entries.length === 0) return;
+
+    const now = Date.now();
+    let firstId = null;
+    let firstName = '';
+    let firstContent = '';
+    let firstYText = null;
+
+    if (collabRef.current?.filesMap && collabRef.current?.ydoc) {
+      collabRef.current.ydoc.transact(() => {
+        entries.forEach((entry, idx) => {
+          const fileId = `file_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+          const fileMap = new Y.Map();
+          fileMap.set('id', fileId);
+          fileMap.set('name', entry.name);
+          const text = new Y.Text();
+          text.insert(0, entry.content || '');
+          fileMap.set('text', text);
+          fileMap.set('createdAt', now);
+          fileMap.set('updatedAt', now);
+          collabRef.current.filesMap.set(fileId, fileMap);
+
+          if (idx === 0) {
+            firstId = fileId;
+            firstName = entry.name;
+            firstYText = text;
+          }
+        });
+      });
+
+      if (firstId) {
+        setActiveFileId(firstId);
+        setCollabYText(firstYText);
+        const lang = getLanguageByFilename(firstName);
+        if (lang) setSelectedLanguage(lang);
+      }
+    } else {
+      const batch = {};
+      entries.forEach((entry, idx) => {
+        const fileId = `file_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+        batch[fileId] = {
+          id: fileId,
+          name: entry.name,
+          text: entry.content || '',
+        };
+        if (idx === 0) {
+          firstId = fileId;
+          firstName = entry.name;
+          firstContent = entry.content || '';
+        }
+      });
+
+      setFiles((prev) => ({ ...prev, ...batch }));
+      if (firstId) {
+        setActiveFileId(firstId);
+        setCode(firstContent);
+        const lang = getLanguageByFilename(firstName);
+        if (lang) setSelectedLanguage(lang);
+      }
     }
   }, [userRole]);
 
@@ -681,24 +878,33 @@ export const WorkspacePreview = () => {
       {/* Top Header Bar */}
       <div className={`workspace-header ${isDark ? 'dark' : 'light'}`}>
         <div className="header-left">
-          {/* Room / Mode Badge */}
+          {/* Room / Workspace Badge (click to switch workspaces) */}
           {currentRoom ? (
-            <div className="room-badge room-active">
+            <button
+              type="button"
+              className="room-badge room-active room-badge-btn"
+              onClick={() => setIsRoomModalOpen(true)}
+              title={`${currentRoom.name} (#${currentRoom.id}) · ${collabStatus === 'connected' ? 'Live Synced' : collabStatus === 'connecting' ? 'Syncing...' : 'Disconnected'} — Click to switch workspaces`}
+            >
               <span className={`live-indicator ${collabStatus}`}></span>
               <span className="room-name font-brand">{currentRoom.name}</span>
-              <span className="room-id-tag font-code">#{currentRoom.id}</span>
 
               {/* Role Badge */}
               <span className={`role-pill role-${userRole}`}>
-                {userRole === 'viewer' ? <Lock size={11} /> : <Globe size={11} />}
+                {userRole === 'viewer' ? <Lock size={10} /> : <Globe size={10} />}
                 <span>{userRole.toUpperCase()}</span>
               </span>
-            </div>
+            </button>
           ) : (
-            <div className="room-badge solo-badge">
+            <button
+              type="button"
+              className="room-badge solo-badge room-badge-btn"
+              onClick={() => setIsRoomModalOpen(true)}
+              title="Click to open or create a workspace"
+            >
               <span className="solo-dot"></span>
               <span className="room-name font-brand">Solo Playground</span>
-            </div>
+            </button>
           )}
 
           {/* Language Selector Dropdown */}
@@ -734,13 +940,6 @@ export const WorkspacePreview = () => {
             )}
           </div>
 
-          {/* Room Sync Status Indicator */}
-          {currentRoom && (
-            <div className="sync-status-indicator font-code">
-              <Radio size={13} className={`sync-radio ${collabStatus === 'connected' ? 'synced' : 'pending'}`} />
-              <span>{collabStatus === 'connected' ? 'Live Synced' : collabStatus === 'connecting' ? 'Syncing...' : 'Disconnected'}</span>
-            </div>
-          )}
         </div>
 
         <div className="header-right">
@@ -749,23 +948,52 @@ export const WorkspacePreview = () => {
             <>
               <button
                 type="button"
-                className="btn-share-room font-brand"
-                onClick={handleCopyShareLink}
-                title="Copy Room Invitation Link"
+                className="btn-open-rooms font-brand"
+                onClick={() => setIsRoomModalOpen(true)}
+                title="Switch or manage workspaces"
               >
-                {isShareCopied ? <Check size={14} className="text-emerald" /> : <Share2 size={14} />}
-                <span className="btn-label-desktop">{isShareCopied ? 'Link Copied!' : 'Share Room'}</span>
-                <span className="btn-label-compact">{isShareCopied ? 'Copied' : 'Share'}</span>
+                <Users2 size={14} />
+                <span className="btn-label-desktop">Workspaces</span>
               </button>
 
               <button
                 type="button"
-                className="btn-leave-room font-brand"
-                onClick={leaveRoom}
-                title="Leave Collaboration Room"
+                className="btn-share-room btn-header-icon font-brand"
+                onClick={handleCopyShareLink}
+                title={isShareCopied ? 'Link Copied!' : 'Copy Room Invitation Link'}
+                aria-label="Share workspace"
               >
-                <LogOut size={13} />
-                <span className="btn-label-desktop">Leave</span>
+                {isShareCopied ? <Check size={14} className="text-emerald" /> : <Share2 size={14} />}
+              </button>
+
+              {userRole === 'owner' && (
+                <button
+                  type="button"
+                  className="btn-leave-room btn-header-icon font-brand"
+                  onClick={async () => {
+                    if (window.confirm(`Delete workspace "${currentRoom.name}" permanently?`)) {
+                      try {
+                        await handleDeleteWorkspace(currentRoom.id);
+                      } catch (err) {
+                        alert(err.message || 'Failed to delete workspace.');
+                      }
+                    }
+                  }}
+                  title="Delete Workspace"
+                  aria-label="Delete workspace"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn-leave-room btn-header-icon font-brand"
+                onClick={leaveRoom}
+                title="Leave Workspace"
+                aria-label="Leave workspace"
+              >
+                <LogOut size={14} />
               </button>
             </>
           ) : (
@@ -773,11 +1001,10 @@ export const WorkspacePreview = () => {
               type="button"
               className="btn-open-rooms font-brand"
               onClick={() => setIsRoomModalOpen(true)}
-              title="Collaborate with peers in real time"
+              title="Open, create, or manage project workspaces"
             >
               <Users2 size={14} />
-              <span className="btn-label-desktop">Rooms / Collaborate</span>
-              <span className="btn-label-compact">Rooms</span>
+              <span className="btn-label-desktop">Workspaces</span>
             </button>
           )}
 
@@ -1135,11 +1362,24 @@ export const WorkspacePreview = () => {
                 <FileExplorer
                   files={files}
                   activeFileId={activeFileId}
+                  workspaceName={currentRoom?.name || 'Solo Playground'}
+                  workspaces={workspaces}
+                  workspacesLoading={workspacesLoading}
+                  workspacesError={workspacesError}
+                  currentRoomId={currentRoom?.id || null}
+                  onSwitchWorkspace={connectToRoom}
+                  onCreateWorkspace={handleCreateRoom}
+                  onRenameWorkspace={handleRenameWorkspace}
+                  onDeleteWorkspace={handleDeleteWorkspace}
+                  onRefreshWorkspaces={loadWorkspaces}
+                  onOpenWorkspaceModal={() => setIsRoomModalOpen(true)}
                   onSelectFile={handleSelectFile}
                   onAddFile={handleAddFile}
                   onRenameFile={handleRenameFile}
                   onDeleteFile={handleDeleteFile}
                   onUploadFile={handleUploadFile}
+                  onUploadFiles={handleUploadFiles}
+                  onCreateWorkspaceWithFiles={handleCreateWorkspaceWithFiles}
                   isReadOnly={isReadOnly}
                 />
               )}
@@ -1242,51 +1482,67 @@ export const WorkspacePreview = () => {
           {/* Multi-File Tab Bar */}
           <div className="workspace-tabs-bar">
             <div className="tabs-list">
-              {Object.values(files).map((f) => {
-                const isActive = f.id === activeFileId;
-                const filePeers = activePeers.filter((p) => p.activeFile === f.id);
-                return (
-                  <div
-                    key={f.id}
-                    className={`editor-tab ${isActive ? 'active' : ''}`}
-                    onClick={() => handleSelectFile(f.id)}
-                    title={f.name}
-                  >
-                    {getTabFileIcon(f.name)}
-                    <span className="tab-name font-code">{f.name}</span>
+              {(() => {
+                const allFiles = Object.values(files);
+                const baseCounts = {};
+                allFiles.forEach((file) => {
+                  const base = (file.name || '').split('/').pop();
+                  baseCounts[base] = (baseCounts[base] || 0) + 1;
+                });
 
-                    {filePeers.length > 0 && (
-                      <div className="tab-peer-dots" title={`Collaborators viewing ${f.name}`}>
-                        {filePeers.slice(0, 3).map((peer, i) => (
-                          <span
-                            key={i}
-                            className="tab-peer-dot"
-                            style={{ backgroundColor: peer.color || '#6366f1' }}
-                            title={peer.name}
-                          />
-                        ))}
-                      </div>
-                    )}
+                return allFiles.map((f) => {
+                  const isActive = f.id === activeFileId;
+                  const filePeers = activePeers.filter((p) => p.activeFile === f.id);
+                  const parts = (f.name || '').split('/');
+                  const baseName = parts.pop() || f.name;
+                  const displayName =
+                    baseCounts[baseName] > 1 && parts.length > 0
+                      ? `${parts[parts.length - 1]}/${baseName}`
+                      : baseName;
 
-                    {Object.keys(files).length > 1 && !isReadOnly && (
-                      <button
-                        type="button"
-                        className="tab-close-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteFile(f.id);
-                        }}
-                        title={`Close ${f.name}`}
-                      >
-                        <X size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+                  return (
+                    <div
+                      key={f.id}
+                      className={`editor-tab ${isActive ? 'active' : ''}`}
+                      onClick={() => handleSelectFile(f.id)}
+                      title={f.name}
+                    >
+                      {getTabFileIcon(f.name)}
+                      <span className="tab-name font-code">{displayName}</span>
+
+                      {filePeers.length > 0 && (
+                        <div className="tab-peer-dots" title={`Collaborators viewing ${f.name}`}>
+                          {filePeers.slice(0, 3).map((peer, i) => (
+                            <span
+                              key={i}
+                              className="tab-peer-dot"
+                              style={{ backgroundColor: peer.color || '#6366f1' }}
+                              title={peer.name}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {allFiles.length > 1 && !isReadOnly && (
+                        <button
+                          type="button"
+                          className="tab-close-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteFile(f.id);
+                          }}
+                          title={`Close ${f.name}`}
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
             </div>
 
-            {!isReadOnly && Object.keys(files).length < 20 && (
+            {!isReadOnly && Object.keys(files).length < 150 && (
               <button
                 type="button"
                 className="tab-add-btn"
@@ -1367,13 +1623,21 @@ export const WorkspacePreview = () => {
         </div>
       </div>
 
-      {/* Room Modal (Create / Join) */}
+      {/* Workspaces & Rooms Manager Modal */}
       <RoomModal
         isOpen={isRoomModalOpen}
         onClose={() => setIsRoomModalOpen(false)}
         onCreateRoom={handleCreateRoom}
+        onCreateSampleWorkspace={handleCreateSampleWorkspace}
         onJoinRoom={connectToRoom}
         loading={roomActionLoading}
+        workspaces={workspaces}
+        workspacesLoading={workspacesLoading}
+        workspacesError={workspacesError}
+        currentRoomId={currentRoom?.id || null}
+        onRefreshWorkspaces={loadWorkspaces}
+        onRenameWorkspace={handleRenameWorkspace}
+        onDeleteWorkspace={handleDeleteWorkspace}
       />
 
       {/* CodeHive Administration Console */}
@@ -1418,37 +1682,65 @@ export const WorkspacePreview = () => {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          padding: 6px clamp(8px, 1.2vw, 18px);
+          gap: 10px;
+          padding: 0 clamp(8px, 1.2vw, 16px);
           background: #ffffff;
           border-bottom: 1px solid #e2e8f0;
           box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
           position: relative;
           z-index: 10 !important;
-          height: 52px;
+          height: 50px;
           box-sizing: border-box;
-          min-width: 0;
-          overflow-x: auto;
-          overflow-y: hidden;
-          scrollbar-width: none;
-        }
-        .workspace-header::-webkit-scrollbar {
-          display: none;
-        }
-        .header-left, .header-right {
-          display: flex;
-          align-items: center;
-          gap: clamp(5px, 0.8vw, 10px);
-          flex-shrink: 0;
+          width: 100%;
           min-width: 0;
         }
-        .room-badge {
+        .header-left {
           display: flex;
           align-items: center;
           gap: 8px;
+          flex: 1 1 auto;
+          min-width: 0;
+          overflow: hidden;
+        }
+        .header-right {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex: 0 0 auto;
+        }
+        .room-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
           background: #f8fafc;
           border: 1.5px solid #e2e8f0;
-          padding: 4px 14px;
+          padding: 0 10px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
+          min-width: 0;
+          max-width: 260px;
+          white-space: nowrap;
+        }
+        .room-name {
+          font-family: 'Outfit', sans-serif;
+          font-size: 0.8rem;
+          font-weight: 700;
+          color: #0f172a;
+          max-width: 155px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .room-badge-btn {
+          cursor: pointer;
+          font: inherit;
+          color: inherit;
+          transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        .room-badge-btn:hover {
+          border-color: #6366f1;
+          box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.12);
         }
         .room-active {
           border-color: #93c5fd;
@@ -1480,12 +1772,6 @@ export const WorkspacePreview = () => {
         .live-indicator.disconnected {
           background: #ef4444;
           box-shadow: 0 0 8px rgba(239, 68, 68, 0.4);
-        }
-        .room-name {
-          font-family: 'Outfit', sans-serif;
-          font-size: 0.82rem;
-          font-weight: 700;
-          color: #0f172a;
         }
         .room-active .room-name {
           color: #1d4ed8;
@@ -1545,15 +1831,20 @@ export const WorkspacePreview = () => {
           background: #e0e7ff;
           border: 1.5px solid #c7d2fe;
           color: #4338ca;
-          padding: 5px 14px;
+          padding: 0 12px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
-          font-size: 0.82rem;
+          font-size: 0.78rem;
           font-weight: 700;
           font-family: 'Outfit', sans-serif;
           cursor: pointer;
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 6px;
+          white-space: nowrap;
+          flex-shrink: 0;
           transition: all 0.18s ease;
         }
         .btn-share-room:hover {
@@ -1565,33 +1856,49 @@ export const WorkspacePreview = () => {
           background: #fef2f2;
           border: 1.5px solid #fecaca;
           color: #dc2626;
-          padding: 5px 12px;
+          padding: 0 10px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
-          font-size: 0.8rem;
+          font-size: 0.78rem;
           font-weight: 700;
           font-family: 'Outfit', sans-serif;
           cursor: pointer;
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 5px;
+          white-space: nowrap;
+          flex-shrink: 0;
           transition: all 0.15s ease;
         }
         .btn-leave-room:hover {
           background: #fee2e2;
         }
+        .btn-header-icon {
+          width: 32px;
+          height: 32px;
+          padding: 0;
+          flex-shrink: 0;
+        }
         .btn-open-rooms {
           background: #6366f1;
           border: none;
           color: #ffffff;
-          padding: 6px 16px;
+          padding: 0 13px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
-          font-size: 0.82rem;
+          font-size: 0.78rem;
           font-weight: 700;
           font-family: 'Outfit', sans-serif;
           cursor: pointer;
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 6px;
+          white-space: nowrap;
+          flex-shrink: 0;
           box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
           transition: all 0.18s ease;
         }
@@ -1603,21 +1910,32 @@ export const WorkspacePreview = () => {
         .language-selector-wrapper {
           position: relative;
           z-index: 25;
+          flex-shrink: 1;
+          min-width: 0;
         }
         .btn-language-selector {
           background: #ffffff;
           border: 1.5px solid #e2e8f0;
           color: #1e293b;
-          padding: 5px 14px;
+          padding: 0 11px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
-          font-size: 0.8rem;
+          font-size: 0.78rem;
           font-weight: 600;
           cursor: pointer;
-          display: flex;
+          display: inline-flex;
           align-items: center;
-          gap: 8px;
+          gap: 7px;
+          white-space: nowrap;
+          max-width: 195px;
           transition: all 0.18s ease;
           box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+        }
+        .btn-language-selector .lang-name {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         .btn-language-selector:hover:not(:disabled) {
           border-color: #6366f1;
@@ -1725,15 +2043,20 @@ export const WorkspacePreview = () => {
           background: #ffffff;
           border: 1.5px solid #e2e8f0;
           color: #334155;
-          padding: 5px 13px;
+          padding: 0 11px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
           font-size: 0.78rem;
           font-weight: 600;
           font-family: 'Outfit', sans-serif;
           cursor: pointer;
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 6px;
+          white-space: nowrap;
+          flex-shrink: 0;
           transition: all 0.15s ease;
         }
         .btn-stdin-toggle:hover {
@@ -1748,13 +2071,18 @@ export const WorkspacePreview = () => {
           font-weight: 700;
         }
         .btn-ai-toggle {
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 6px;
-          padding: 5px 12px;
+          padding: 0 11px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
           font-size: 0.78rem;
           font-weight: 700;
+          white-space: nowrap;
+          flex-shrink: 0;
           border: 1.5px solid #e2e8f0;
           background: #ffffff;
           color: #64748b;
@@ -1774,13 +2102,18 @@ export const WorkspacePreview = () => {
           background: #fde68a;
         }
         .btn-call-toggle {
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          justify-content: center;
           gap: 6px;
-          padding: 5px 12px;
+          padding: 0 11px;
+          height: 32px;
+          box-sizing: border-box;
           border-radius: 50px;
           font-size: 0.78rem;
           font-weight: 700;
+          white-space: nowrap;
+          flex-shrink: 0;
           border: 1.5px solid #e2e8f0;
           background: #ffffff;
           color: #475569;
@@ -1798,8 +2131,11 @@ export const WorkspacePreview = () => {
           box-shadow: 0 1px 4px rgba(16, 185, 129, 0.15);
         }
         .run-button-group {
-          display: flex;
+          display: inline-flex;
           align-items: center;
+          height: 32px;
+          box-sizing: border-box;
+          flex-shrink: 0;
           background: linear-gradient(135deg, #10b981 0%, #059669 100%);
           border-radius: 50px;
           box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
@@ -1813,7 +2149,8 @@ export const WorkspacePreview = () => {
         .run-button-group .btn-run-main {
           background: transparent;
           box-shadow: none;
-          padding: 6px 14px 6px 18px;
+          height: 32px;
+          padding: 0 11px 0 14px;
         }
         .run-button-group .btn-run-main:hover:not(:disabled) {
           transform: none;
@@ -1841,8 +2178,13 @@ export const WorkspacePreview = () => {
           background: linear-gradient(135deg, #10b981 0%, #059669 100%);
           border: none;
           color: #ffffff;
-          padding: 6px 20px;
+          height: 32px;
+          padding: 0 16px;
           border-radius: 50px;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          white-space: nowrap;
           font-size: 0.86rem;
           font-weight: 800;
           font-family: 'Outfit', sans-serif;

@@ -1,5 +1,35 @@
-import { createRoom, getRoom, resolveUserRole } from '../services/roomService.js';
+import {
+  createRoom,
+  createSampleWorkspace,
+  getRoom,
+  resolveUserRole,
+  listUserRooms,
+  recordRoomMember,
+  updateRoom,
+  deleteRoom,
+} from '../services/roomService.js';
 import { createTicket } from '../services/ticketService.js';
+
+export const handleListRooms = async (req, res) => {
+  try {
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ success: false, error: 'Unauthorized.' });
+    }
+    const rooms = await listUserRooms(uid);
+    return res.status(200).json({
+      success: true,
+      rooms,
+    });
+  } catch (error) {
+    console.error('List Rooms Error:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to list workspaces.',
+      details: error.message,
+    });
+  }
+};
 
 export const handleCreateRoom = async (req, res) => {
   try {
@@ -23,6 +53,24 @@ export const handleCreateRoom = async (req, res) => {
     return res.status(500).json({
       success: false,
       error: 'Failed to create collaboration room.',
+      details: error.message,
+    });
+  }
+};
+
+export const handleCreateSampleRoom = async (req, res) => {
+  try {
+    const ownerUid = req.user?.uid || 'demo-user';
+    const room = await createSampleWorkspace(ownerUid);
+    return res.status(201).json({
+      success: true,
+      room,
+    });
+  } catch (error) {
+    console.error('Create Sample Workspace Error:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to create sample workspace.',
       details: error.message,
     });
   }
@@ -84,6 +132,8 @@ export const handleGetRoomTicket = async (req, res) => {
       });
     }
 
+    await recordRoomMember(id, req.user?.uid, role);
+
     // Generate single-use, 60s room-scoped ticket
     const ticketResult = createTicket({
       roomId: id,
@@ -102,6 +152,67 @@ export const handleGetRoomTicket = async (req, res) => {
       success: false,
       error: 'Failed to generate room ticket.',
       details: error.message,
+    });
+  }
+};
+
+export const handleUpdateRoom = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ success: false, error: 'Unauthorized.' });
+    }
+
+    const updated = await updateRoom(id, uid, {
+      name: req.body?.name,
+      language_id: req.body?.language_id,
+      linkAccess: req.body?.linkAccess,
+    });
+
+    return res.status(200).json({
+      success: true,
+      room: updated,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: error.message,
+      });
+    }
+    console.error('Update Room Error:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to update workspace.',
+    });
+  }
+};
+
+export const handleDeleteRoom = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const uid = req.user?.uid;
+    if (!uid) {
+      return res.status(401).json({ success: false, error: 'Unauthorized.' });
+    }
+
+    const result = await deleteRoom(id, uid);
+    return res.status(200).json({
+      success: true,
+      ...result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        error: error.message,
+      });
+    }
+    console.error('Delete Room Error:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to delete workspace.',
     });
   }
 };

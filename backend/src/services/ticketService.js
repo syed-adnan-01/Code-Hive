@@ -3,7 +3,7 @@ import crypto from 'crypto';
 // In-memory cache for single-use, 60-second room tickets
 const ticketStore = new Map();
 
-const TICKET_TTL_MS = 60 * 1000; // 60 seconds
+const TICKET_TTL_MS = 120 * 1000; // 120 seconds
 
 export const createTicket = ({ roomId, uid, role, user = {} }) => {
   if (!roomId || !uid || !role) {
@@ -40,7 +40,7 @@ export const createTicket = ({ roomId, uid, role, user = {} }) => {
     ticket: ticketId,
     roomId,
     role,
-    expiresInSeconds: 60,
+    expiresInSeconds: 120,
   };
 };
 
@@ -51,7 +51,7 @@ export const verifyAndConsumeTicket = (ticketId, roomId) => {
 
   const ticketData = ticketStore.get(ticketId);
   if (!ticketData) {
-    return { valid: false, reason: 'Ticket not found or already consumed (single-use)' };
+    return { valid: false, reason: 'Ticket not found or expired' };
   }
 
   // Do not consume ticket immediately to allow Hocuspocus reconnects within the 60s TTL

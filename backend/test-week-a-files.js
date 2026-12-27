@@ -74,30 +74,36 @@ async function runTests() {
     const validResult = validateFileName('app_utils.py');
     assert(validResult.valid === true, 'Valid filename "app_utils.py" accepted');
 
+    const validNested = validateFileName('src/components/App.jsx');
+    assert(validNested.valid === true, 'Valid nested path "src/components/App.jsx" accepted');
+
     const invalidSlash = validateFileName('../secret.js');
     assert(invalidSlash.valid === false, 'Traversal filename "../secret.js" rejected');
+
+    const invalidLeadingSlash = validateFileName('/etc/passwd');
+    assert(invalidLeadingSlash.valid === false, 'Leading slash path "/etc/passwd" rejected');
 
     const invalidChar = validateFileName('bad name*.txt');
     assert(invalidChar.valid === false, 'Filename with illegal characters rejected');
 
-    const longName = 'a'.repeat(70) + '.js';
+    const longName = 'a'.repeat(205) + '.js';
     const invalidLength = validateFileName(longName);
-    assert(invalidLength.valid === false, 'Filename exceeding 64 characters rejected');
+    assert(invalidLength.valid === false, 'File path exceeding 200 characters rejected');
 
-    const mockFiles19 = {};
-    for (let i = 1; i <= 19; i++) {
-      mockFiles19[`file_${i}`] = { name: `file_${i}.js`, text: 'console.log(1);' };
+    const mockFiles149 = {};
+    for (let i = 1; i <= 149; i++) {
+      mockFiles149[`file_${i}`] = { name: `src/file_${i}.js`, text: 'console.log(1);' };
     }
-    const limitCheck19 = validateRoomFileLimits(mockFiles19, 100);
-    assert(limitCheck19.valid === true, 'Adding file to room with 19 files is permitted');
+    const limitCheck149 = validateRoomFileLimits(mockFiles149, 100);
+    assert(limitCheck149.valid === true, 'Adding file to room with 149 files is permitted');
 
-    const mockFiles20 = { ...mockFiles19, file_20: { name: 'file_20.js', text: 'x' } };
-    const limitCheck20 = validateRoomFileLimits(mockFiles20, 100);
-    assert(limitCheck20.valid === false, 'Adding 21st file rejected by room file limit (max 20)');
+    const mockFiles150 = { ...mockFiles149, file_150: { name: 'src/file_150.js', text: 'x' } };
+    const limitCheck150 = validateRoomFileLimits(mockFiles150, 100);
+    assert(limitCheck150.valid === false, 'Adding 151st file rejected by room file limit (max 150)');
 
-    const largeFile = { f1: { name: 'big.txt', text: 'a'.repeat(101 * 1024) } };
+    const largeFile = { f1: { name: 'big.txt', text: 'a'.repeat(251 * 1024) } };
     const limitCheckSize = validateRoomFileLimits(largeFile);
-    assert(limitCheckSize.valid === false, 'File exceeding 100 KB rejected');
+    assert(limitCheckSize.valid === false, 'File exceeding 250 KB rejected');
 
     // ──────────────────────────────────────────────
     console.log('\n--- Step 2: Create Collaborative Room for Multi-File Tests ---');

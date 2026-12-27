@@ -69,6 +69,16 @@ app.get('/', (req, res) => {
   });
 });
 
+// Guard against known Windows node-pty cleanup rejection so it doesn't crash live collaboration rooms
+process.on('unhandledRejection', (reason) => {
+  const stack = reason?.stack || '';
+  if (stack.includes('windowsPtyAgent.js') || stack.includes('node-pty')) {
+    console.warn('[Terminal] Ignored Windows node-pty cleanup rejection:', reason?.message || reason);
+    return;
+  }
+  console.error('Unhandled Promise Rejection:', reason);
+});
+
 const startServer = async () => {
   await connectMongoDB();
   await initLanguagesFromMongoDB();

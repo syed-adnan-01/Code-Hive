@@ -1,15 +1,15 @@
 // File Management Service
-// Enforces rules and constraints per IDE Extension Plan Section 3:
-// - Max 20 files per room
-// - Max 100 KB per file
-// - Max 400 KB total workspace code size
-// - File naming rules: alphanumeric, dot, dash, underscore (max 64 chars, no slashes or '..')
+// Enforces rules and constraints for multi-file & nested folder workspaces:
+// - Max 150 files per room
+// - Max 250 KB per file
+// - Max 3 MB total workspace code size
+// - Safe relative paths: alphanumeric, dot, dash, underscore, forward slash (max 200 chars, no '..' or leading/trailing '/')
 
 import { FILE_LIMITS } from '../config/envConfig.js';
 
 export const validateFileName = (name, existingFileNames = []) => {
   if (!name || typeof name !== 'string') {
-    return { valid: false, error: 'File name cannot be empty.' };
+    return { valid: false, error: 'File path cannot be empty.' };
   }
 
   const trimmed = name.trim();
@@ -17,30 +17,46 @@ export const validateFileName = (name, existingFileNames = []) => {
   if (trimmed.length > FILE_LIMITS.MAX_FILENAME_LENGTH) {
     return {
       valid: false,
-      error: `File name exceeds maximum length of ${FILE_LIMITS.MAX_FILENAME_LENGTH} characters.`,
+      error: `File path exceeds maximum length of ${FILE_LIMITS.MAX_FILENAME_LENGTH} characters.`,
     };
   }
 
-  // Letters, digits, dot, dash, underscore only
-  if (!/^[a-zA-Z0-9_.-]+$/.test(trimmed)) {
+  if (trimmed.includes('\\') || trimmed.startsWith('/') || trimmed.endsWith('/')) {
     return {
       valid: false,
-      error: 'File name may only contain letters, numbers, dots, dashes, and underscores.',
+      error: 'File path cannot contain backslashes or start/end with "/".',
     };
   }
 
-  if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\')) {
-    return {
-      valid: false,
-      error: 'File name contains invalid directory traversal characters.',
-    };
-  }
+  const segments = trimmed.split('/');
+  for (const segment of segments) {
+    if (!segment) {
+      return {
+        valid: false,
+        error: 'File path cannot contain empty segments ("//").',
+      };
+    }
 
-  if (trimmed.startsWith('.') || trimmed.endsWith('.')) {
-    return {
-      valid: false,
-      error: 'File name cannot begin or end with a dot.',
-    };
+    if (segment === '.' || segment === '..' || segment.includes('..')) {
+      return {
+        valid: false,
+        error: 'File path contains invalid directory traversal characters.',
+      };
+    }
+
+    if (segment.endsWith('.')) {
+      return {
+        valid: false,
+        error: 'Path segments cannot end with a dot.',
+      };
+    }
+
+    if (!/^[a-zA-Z0-9_.-]+$/.test(segment)) {
+      return {
+        valid: false,
+        error: 'File path may only contain letters, numbers, dots, dashes, underscores, and "/".',
+      };
+    }
   }
 
   // Check uniqueness (case-insensitive for safety)

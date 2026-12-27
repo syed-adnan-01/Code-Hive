@@ -5,6 +5,7 @@ import { WebSocketServer } from 'ws';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { execFile } from 'child_process';
 
 // Active sessions per room: roomId -> { pty, clients: Set<WebSocket>, buffer: string, languageId: number }
 const sessions = new Map();
@@ -37,7 +38,15 @@ export const killSession = (roomId) => {
   if (!session) return;
   try {
     if (session.pty) {
-      session.pty.kill();
+      if (os.platform() === 'win32' && session.pty.pid) {
+        // Avoid node-pty windowsPtyAgent.js unhandled rejection on kill() under Node 24
+        try {
+          session.pty.write('exit\r\n');
+        } catch (_) {}
+        execFile('taskkill', ['/pid', String(session.pty.pid), '/T', '/F'], () => {});
+      } else {
+        session.pty.kill();
+      }
     }
   } catch (err) {
     console.warn(`[Terminal] Error killing PTY for room ${roomId}:`, err.message);
