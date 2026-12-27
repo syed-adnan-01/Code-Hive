@@ -2,7 +2,8 @@
 // Supports enabling/disabling languages with persistence and audit logging
 
 import { SUPPORTED_LANGUAGES } from '../config/languages.js';
-import { admin, isFirebaseAdminInitialized } from '../config/firebaseAdmin.js';
+import Language from '../models/Language.js';
+import { getIsMongoConnected } from '../config/mongodb.js';
 import { logAdminAction } from './adminService.js';
 
 // In-memory store for fast lookups
@@ -16,15 +17,13 @@ SUPPORTED_LANGUAGES.forEach((lang) => {
   });
 });
 
-// Load language status overrides from Cloud Firestore if available
-export const initLanguagesFromFirestore = async () => {
-  if (!isFirebaseAdminInitialized) return;
+// Load language status overrides from MongoDB if connected
+export const initLanguagesFromMongoDB = async () => {
+  if (!getIsMongoConnected()) return;
   try {
-    const db = admin.firestore();
-    const snapshot = await db.collection('languages').get();
-    snapshot.forEach((doc) => {
-      const data = doc.data();
-      const id = Number(doc.id);
+    const docs = await Language.find().lean();
+    docs.forEach((data) => {
+      const id = Number(data._id ?? data.id);
       if (languageStatusMap.has(id)) {
         languageStatusMap.set(id, {
           ...languageStatusMap.get(id),
@@ -32,9 +31,9 @@ export const initLanguagesFromFirestore = async () => {
         });
       }
     });
-    console.log('✅ Loaded language configurations from Firestore.');
+    console.log('✅ Loaded language configurations from MongoDB.');
   } catch (err) {
-    console.warn('⚠️ Could not load language configurations from Firestore:', err.message);
+    console.warn('⚠️ Could not load language configurations from MongoDB:', err.message);
   }
 };
 
@@ -65,20 +64,24 @@ export const setLanguageEnabled = async (languageId, enabled, adminUid = 'admin'
   lang.enabled = Boolean(enabled);
   languageStatusMap.set(id, lang);
 
-  // Persist to Cloud Firestore if initialized
-  if (isFirebaseAdminInitialized) {
+  // Persist to MongoDB if connected
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      await db.collection('languages').doc(String(id)).set({
-        id,
-        name: lang.name,
-        key: lang.key,
-        enabled: lang.enabled,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedBy: adminUid,
-      }, { merge: true });
+      await Language.findByIdAndUpdate(
+        String(id),
+        {
+          _id: String(id),
+          id,
+          name: lang.name,
+          key: lang.key,
+          enabled: lang.enabled,
+          updatedAt: new Date(),
+          updatedBy: adminUid,
+        },
+        { upsert: true, returnDocument: 'after' }
+      );
     } catch (err) {
-      console.warn(`Could not persist language ${id} to Firestore:`, err.message);
+      console.warn(`Could not persist language ${id} to MongoDB:`, err.message);
     }
   }
 

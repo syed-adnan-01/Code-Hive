@@ -3,7 +3,8 @@
 import crypto from 'crypto';
 import http from 'http';
 import https from 'https';
-import { admin, isFirebaseAdminInitialized } from '../config/firebaseAdmin.js';
+import AiUsage from '../models/AiUsage.js';
+import { getIsMongoConnected } from '../config/mongodb.js';
 import { ENV_FLAGS, AI_LIMITS } from '../config/envConfig.js';
 
 // In-memory cache for inline code suggestions (key: hash(prefix+suffix+lang))
@@ -26,21 +27,22 @@ export const checkAndIncrementAiQuota = async (uid) => {
 
   aiUsageMemory.set(quotaKey, currentCount + 1);
 
-  if (isFirebaseAdminInitialized) {
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      const ref = db.collection('aiUsage').doc(quotaKey);
-      await ref.set(
+      await AiUsage.findByIdAndUpdate(
+        quotaKey,
         {
-          uid,
-          date: today,
-          count: admin.firestore.FieldValue.increment(1),
-          lastUsedAt: admin.firestore.FieldValue.serverTimestamp(),
+          $set: {
+            uid,
+            date: today,
+            lastUsedAt: new Date(),
+          },
+          $inc: { count: 1 },
         },
-        { merge: true }
+        { upsert: true }
       );
     } catch (err) {
-      console.warn('Could not record AI usage in Firestore:', err.message);
+      console.warn('Could not record AI usage in MongoDB:', err.message);
     }
   }
 

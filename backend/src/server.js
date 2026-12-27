@@ -9,7 +9,8 @@ import adminRoutes from './routes/adminRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
 import rtcRoutes from './routes/rtcRoutes.js';
 import { initCollabServer } from './services/collabService.js';
-import { initLanguagesFromFirestore } from './services/languageService.js';
+import { connectMongoDB } from './config/mongodb.js';
+import { initLanguagesFromMongoDB } from './services/languageService.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -43,8 +44,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/rtc', rtcRoutes);
 
-// Load persisted language settings & initialize collab server
-initLanguagesFromFirestore();
+// Connect to MongoDB, load persisted language settings & initialize collab server
 initCollabServer(httpServer);
 
 app.get('/', (req, res) => {
@@ -69,6 +69,12 @@ app.get('/', (req, res) => {
   });
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`🚀 CodeHive Backend API & Hocuspocus WebSocket listening on http://localhost:${PORT}`);
-});
+const startServer = async () => {
+  await connectMongoDB();
+  await initLanguagesFromMongoDB();
+  httpServer.listen(PORT, () => {
+    console.log(`🚀 CodeHive Backend API & Hocuspocus WebSocket listening on http://localhost:${PORT}`);
+  });
+};
+
+startServer();

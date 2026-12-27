@@ -1,7 +1,8 @@
 // Live Chat Service for Collaborative Workspace Rooms
-// Handles validation, storage (memory + Firestore), and real-time broadcasting via Hocuspocus/Yjs
+// Handles validation, storage (memory + MongoDB), and real-time broadcasting via Hocuspocus/Yjs
 import crypto from 'crypto';
-import { admin, isFirebaseAdminInitialized } from '../config/firebaseAdmin.js';
+import Message from '../models/Message.js';
+import { getIsMongoConnected } from '../config/mongodb.js';
 import { getHocuspocusInstance } from './collabService.js';
 
 // In-memory cache for room chat messages
@@ -53,21 +54,17 @@ export const saveAndBroadcastMessage = async ({ roomId, senderUid, senderName, s
     roomMsgs.shift();
   }
 
-  // 2. Persist to Firestore if available
-  if (isFirebaseAdminInitialized) {
+  // 2. Persist to MongoDB if connected
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      await db
-        .collection('rooms')
-        .doc(roomId)
-        .collection('messages')
-        .doc(messageId)
-        .set({
-          ...messageData,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+      const { id: _ignored, ...rest } = messageData;
+      await Message.create({
+        _id: messageId,
+        ...rest,
+        createdAt: new Date(nowIso),
+      });
     } catch (err) {
-      console.warn(`Could not persist message ${messageId} to Firestore:`, err.message);
+      console.warn(`Could not persist message ${messageId} to MongoDB:`, err.message);
     }
   }
 
@@ -102,35 +99,29 @@ export const saveAndBroadcastMessage = async ({ roomId, senderUid, senderName, s
 export const getRoomChatHistory = async (roomId, limitCount = 50) => {
   const maxLimit = Math.min(Math.max(1, limitCount), 100);
 
-  // 1. Try Firestore if available
-  if (isFirebaseAdminInitialized) {
+  // 1. Try MongoDB if connected
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      const snapshot = await db
-        .collection('rooms')
-        .doc(roomId)
-        .collection('messages')
-        .orderBy('createdAt', 'desc')
+      const docs = await Message.find({ roomId })
+        .sort({ createdAt: -1 })
         .limit(maxLimit)
-        .get();
+        .lean();
 
-      if (!snapshot.empty) {
-        const docs = snapshot.docs.map((doc) => {
-          const d = doc.data();
-          return {
-            id: doc.id,
-            roomId: d.roomId || roomId,
-            senderUid: d.senderUid,
-            senderName: d.senderName,
-            text: d.text,
-            timestamp: d.timestamp || (d.createdAt ? d.createdAt.toDate().toISOString() : new Date().toISOString()),
-          };
-        });
+      if (docs.length > 0) {
+        const formatted = docs.map((d) => ({
+          id: d._id,
+          roomId: d.roomId || roomId,
+          senderUid: d.senderUid,
+          senderName: d.senderName,
+          senderPhotoURL: d.senderPhotoURL || null,
+          text: d.text,
+          timestamp: d.timestamp || (d.createdAt ? new Date(d.createdAt).toISOString() : new Date().toISOString()),
+        }));
         // Reverse so it's chronologically ascending (oldest to newest)
-        return docs.reverse();
+        return formatted.reverse();
       }
     } catch (err) {
-      console.warn(`Could not query Firestore chat history for room ${roomId}:`, err.message);
+      console.warn(`Could not query MongoDB chat history for room ${roomId}:`, err.message);
     }
   }
 

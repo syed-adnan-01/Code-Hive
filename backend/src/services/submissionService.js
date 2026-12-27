@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import { admin, isFirebaseAdminInitialized } from '../config/firebaseAdmin.js';
+import Submission from '../models/Submission.js';
+import { getIsMongoConnected } from '../config/mongodb.js';
 
 // In-memory cache for submissions
 const submissionStore = new Map();
@@ -38,17 +39,18 @@ export const saveSubmission = async ({
 
   submissionStore.set(submissionId, submissionData);
 
-  // Persist to Cloud Firestore if initialized
-  if (isFirebaseAdminInitialized) {
+  // Persist to MongoDB if connected
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      await db.collection('submissions').doc(submissionId).set({
-        ...submissionData,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      const { id: _ignored, ...rest } = submissionData;
+      await Submission.create({
+        _id: submissionId,
+        ...rest,
+        createdAt: new Date(now),
       });
-      console.log(`✅ Submission ${submissionId} recorded in Cloud Firestore.`);
+      console.log(`✅ Submission ${submissionId} recorded in MongoDB.`);
     } catch (err) {
-      console.warn(`⚠️ Error saving submission ${submissionId} to Firestore:`, err.message);
+      console.warn(`⚠️ Error saving submission ${submissionId} to MongoDB:`, err.message);
     }
   }
 
@@ -58,46 +60,23 @@ export const saveSubmission = async ({
 export const getUserSubmissions = async (uid, limit = 20) => {
   if (!uid) return [];
 
-  // 1. Try Firestore if available
-  if (isFirebaseAdminInitialized) {
+  // 1. Try MongoDB if connected
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      let snapshot;
+      const docs = await Submission.find({ uid })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .lean();
 
-      try {
-        // Preferred: composite index (uid ASC, createdAt DESC)
-        snapshot = await db
-          .collection('submissions')
-          .where('uid', '==', uid)
-          .orderBy('createdAt', 'desc')
-          .limit(limit)
-          .get();
-      } catch (queryErr) {
-        // If composite index is pending or not yet created, fall back to querying by uid and sorting in-memory
-        if (queryErr.code === 9 || queryErr.message?.includes('requires an index') || queryErr.message?.includes('index')) {
-          console.warn(`ℹ️ Firestore composite index not ready for submissions (uid + createdAt). Using query fallback.`);
-          snapshot = await db
-            .collection('submissions')
-            .where('uid', '==', uid)
-            .limit(100)
-            .get();
-        } else {
-          throw queryErr;
-        }
-      }
-
-      if (snapshot && !snapshot.empty) {
-        const results = snapshot.docs.map((doc) => ({
-          ...doc.data(),
-          createdAt: doc.data().createdAt?.toDate ? doc.data().createdAt.toDate().toISOString() : doc.data().createdAt,
+      if (docs.length > 0) {
+        return docs.map(({ _id, ...rest }) => ({
+          ...rest,
+          id: _id,
+          createdAt: rest.createdAt instanceof Date ? rest.createdAt.toISOString() : rest.createdAt,
         }));
-
-        return results
-          .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
-          .slice(0, limit);
       }
     } catch (err) {
-      console.warn(`Querying Firestore submissions for ${uid} failed:`, err.message);
+      console.warn(`Querying MongoDB submissions for ${uid} failed:`, err.message);
     }
   }
 

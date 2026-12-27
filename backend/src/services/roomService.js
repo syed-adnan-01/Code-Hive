@@ -1,8 +1,9 @@
 import crypto from 'crypto';
-import { admin, isFirebaseAdminInitialized } from '../config/firebaseAdmin.js';
+import Room from '../models/Room.js';
+import { getIsMongoConnected } from '../config/mongodb.js';
 import { getLanguageById } from '../config/languages.js';
 
-// In-memory cache for fast room lookup and fallback when Firestore is not configured
+// In-memory cache for fast room lookup and fallback when MongoDB is not configured
 const roomMemoryStore = new Map();
 
 // Helper to generate clean, readable room ID
@@ -32,18 +33,23 @@ export const createRoom = async ({ name, language_id = 63, linkAccess = 'editor'
 
   roomMemoryStore.set(roomId, roomData);
 
-  // Persist to Cloud Firestore if configured
-  if (isFirebaseAdminInitialized) {
+  // Persist to MongoDB if connected
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      await db.collection('rooms').doc(roomId).set({
-        ...roomData,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        lastActiveAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-      console.log(`✅ Room ${roomId} persisted to Cloud Firestore.`);
+      const { id: _ignored, ...rest } = roomData;
+      await Room.findByIdAndUpdate(
+        roomId,
+        {
+          ...rest,
+          _id: roomId,
+          createdAt: new Date(now),
+          lastActiveAt: new Date(now),
+        },
+        { upsert: true, returnDocument: 'after' }
+      );
+      console.log(`✅ Room ${roomId} persisted to MongoDB.`);
     } catch (err) {
-      console.warn(`⚠️ Could not save room ${roomId} to Firestore:`, err.message);
+      console.warn(`⚠️ Could not save room ${roomId} to MongoDB:`, err.message);
     }
   }
 
@@ -58,18 +64,23 @@ export const getRoom = async (roomId) => {
     return roomMemoryStore.get(roomId);
   }
 
-  // 2. Check Firestore
-  if (isFirebaseAdminInitialized) {
+  // 2. Check MongoDB
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      const doc = await db.collection('rooms').doc(roomId).get();
-      if (doc.exists) {
-        const data = doc.data();
+      const doc = await Room.findById(roomId).lean();
+      if (doc) {
+        const { _id, ...rest } = doc;
+        const data = {
+          ...rest,
+          id: _id,
+          createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : doc.createdAt,
+          lastActiveAt: doc.lastActiveAt instanceof Date ? doc.lastActiveAt.toISOString() : doc.lastActiveAt,
+        };
         roomMemoryStore.set(roomId, data);
         return data;
       }
     } catch (err) {
-      console.warn(`Error querying Firestore for room ${roomId}:`, err.message);
+      console.warn(`Error querying MongoDB for room ${roomId}:`, err.message);
     }
   }
 
@@ -104,9 +115,9 @@ export const updateRoomSnapshot = async (roomId, snapshotBase64) => {
     console.warn(`⚠️ [SNAPSHOT LIMIT WARNING] Room ${roomId} snapshot is ${sizeKb} KB (approaching 700 KB threshold, 1 MiB max).`);
   }
 
-  // If exceeds 1020 KB, stop updating Firestore to avoid document write failure
+  // If exceeds 1020 KB, stop updating MongoDB to match WebSocket payload limits
   if (byteLength > 1020 * 1024) {
-    console.warn(`🚨 [SNAPSHOT LIMIT EXCEEDED] Room ${roomId} snapshot is ${sizeKb} KB (>1 MiB). Suppressing Firestore write to preserve live session.`);
+    console.warn(`🚨 [SNAPSHOT LIMIT EXCEEDED] Room ${roomId} snapshot is ${sizeKb} KB (>1 MiB). Suppressing DB write to preserve live session.`);
     return;
   }
 
@@ -115,15 +126,14 @@ export const updateRoomSnapshot = async (roomId, snapshotBase64) => {
   room.lastActiveAt = now;
   roomMemoryStore.set(roomId, room);
 
-  if (isFirebaseAdminInitialized) {
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      await db.collection('rooms').doc(roomId).update({
+      await Room.findByIdAndUpdate(roomId, {
         state: snapshotBase64,
-        lastActiveAt: admin.firestore.FieldValue.serverTimestamp(),
+        lastActiveAt: new Date(now),
       });
     } catch (err) {
-      console.warn(`Error updating Firestore snapshot for room ${roomId}:`, err.message);
+      console.warn(`Error updating MongoDB snapshot for room ${roomId}:`, err.message);
     }
   }
 };

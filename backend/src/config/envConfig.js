@@ -36,5 +36,5 @@ export const FILE_LIMITS = {
   MAX_TOTAL_WORKSPACE_BYTES: 400 * 1024, // 400 KB total code cap
   MAX_FILENAME_LENGTH: 64,
   SNAPSHOT_WARNING_BYTES: 700 * 1024, // 700 KB warning threshold
-  SNAPSHOT_MAX_BYTES: 1020 * 1024, // 1 MiB hard cap (Firestore limit)
+  SNAPSHOT_MAX_BYTES: 1020 * 1024, // 1 MiB hard cap (matches WebSocket maxPayload)
 };

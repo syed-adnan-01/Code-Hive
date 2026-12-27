@@ -1,7 +1,9 @@
 // Admin Service: User Management, Custom Claims, Audit Logs, and Analytics
 import { admin, isFirebaseAdminInitialized } from '../config/firebaseAdmin.js';
+import AdminLog from '../models/AdminLog.js';
+import { getIsMongoConnected } from '../config/mongodb.js';
 
-// In-memory caches for fast lookup and fallback when Firestore is not configured
+// In-memory caches for fast lookup and fallback when MongoDB is not configured
 const disabledUsersCache = new Set();
 const adminLogsMemory = [];
 const mockUsersMemory = new Map([
@@ -60,15 +62,16 @@ export const logAdminAction = async ({ action, target, targetId, adminUid = 'adm
     adminLogsMemory.pop();
   }
 
-  if (isFirebaseAdminInitialized) {
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      await db.collection('adminLogs').add({
-        ...logEntry,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      const { id: _ignored, ...rest } = logEntry;
+      await AdminLog.create({
+        _id: logEntry.id,
+        ...rest,
+        createdAt: new Date(logEntry.timestamp),
       });
     } catch (err) {
-      console.warn('Could not persist admin audit log to Firestore:', err.message);
+      console.warn('Could not persist admin audit log to MongoDB:', err.message);
     }
   }
 
@@ -77,23 +80,22 @@ export const logAdminAction = async ({ action, target, targetId, adminUid = 'adm
 
 // 2. Retrieve Audit Logs
 export const getAdminLogs = async (limitCount = 50) => {
-  if (isFirebaseAdminInitialized) {
+  if (getIsMongoConnected()) {
     try {
-      const db = admin.firestore();
-      const snapshot = await db
-        .collection('adminLogs')
-        .orderBy('createdAt', 'desc')
+      const docs = await AdminLog.find()
+        .sort({ createdAt: -1 })
         .limit(limitCount)
-        .get();
+        .lean();
 
-      if (!snapshot.empty) {
-        return snapshot.docs.map((doc) => ({
-          id: doc.id,
-          ...doc.data(),
+      if (docs.length > 0) {
+        return docs.map(({ _id, ...rest }) => ({
+          id: _id,
+          ...rest,
+          createdAt: rest.createdAt instanceof Date ? rest.createdAt.toISOString() : rest.createdAt,
         }));
       }
     } catch (err) {
-      console.warn('Error reading adminLogs from Firestore, using memory fallback:', err.message);
+      console.warn('Error reading adminLogs from MongoDB, using memory fallback:', err.message);
     }
   }
 
