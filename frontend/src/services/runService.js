@@ -1,6 +1,6 @@
 // Frontend Service to trigger Code Execution via backend POST /api/run
 
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000').trim().replace(/\/+$/, '');
 
 export const runCodeAPI = async ({ source_code, language_id, stdin = '', roomId, fileId, idToken }) => {
   if (!source_code || !source_code.trim()) {

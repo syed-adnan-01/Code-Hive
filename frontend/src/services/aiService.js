@@ -1,5 +1,5 @@
 // Frontend Service for AI Debugging and Code Suggestion (IDE Extension Plan Section 6)
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000').trim().replace(/\/+$/, '');
 
 const getHeaders = (idToken) => {
   const headers = { 'Content-Type': 'application/json' };

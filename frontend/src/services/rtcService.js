@@ -1,6 +1,6 @@
 // CodeHive WebRTC Audio & Video Client Service
 // Interacts with backend RTC endpoints for STUN/TURN configs and mesh signalling
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000').trim().replace(/\/+$/, '');
 
 const getHeaders = (idToken) => {
   const headers = { 'Content-Type': 'application/json' };
