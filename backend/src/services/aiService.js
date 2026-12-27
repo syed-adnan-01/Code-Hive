@@ -125,44 +125,133 @@ const postJson = (urlStr, payload, timeoutMs = 15000) => {
   });
 };
 
-// 4. Core Gemini Generator with 1-Retry
-export const generateGeminiContent = async (prompt, systemInstruction = '') => {
-  const apiKey = process.env.GEMINI_API_KEY;
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const GEMINI_API_REVISION = '2026-05-20';
 
-  if (apiKey) {
-    // Live Google Gemini API (v1beta gemini-1.5-flash)
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+const getActiveGeminiModel = () => process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+
+const formatGeminiProviderLabel = (model) => {
+  if (model === 'gemini-3.8-flash') return 'Google Gemini 3.8 Flash';
+  if (model === 'gemini-3.5-flash-lite') return 'Google Gemini 3.5 Flash-Lite';
+  return `Google Gemini (${model})`;
+};
+
+const extractInteractionText = (res) => {
+  if (!res) return null;
+  if (typeof res.output_text === 'string' && res.output_text.trim()) {
+    return res.output_text;
+  }
+  if (Array.isArray(res.steps)) {
+    const modelSteps = res.steps.filter((s) => s?.type === 'model_output');
+    const lastStep = modelSteps[modelSteps.length - 1];
+    if (lastStep && Array.isArray(lastStep.content)) {
+      const text = lastStep.content
+        .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('');
+      if (text.trim()) return text;
+    }
+  }
+  if (Array.isArray(res.outputs)) {
+    const text = res.outputs
+      .filter((out) => out?.type === 'text' && typeof out.text === 'string')
+      .map((out) => out.text)
+      .join('');
+    if (text.trim()) return text;
+  }
+  return null;
+};
+
+const postGeminiInteraction = async (apiKey, payload, timeoutMs) => {
+  const response = await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+      'Api-Revision': GEMINI_API_REVISION,
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  const rawText = await response.text();
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error(`Invalid JSON response from Gemini API (${response.status})`);
+  }
+
+  if (!response.ok) {
+    const errMsg = parsed?.error?.message || `Gemini HTTP ${response.status}`;
+    throw new Error(errMsg);
+  }
+
+  return parsed;
+};
+
+// 4. Core Gemini Generator via Interactions API (gemini-3.8-flash with automatic gemini-3.5-flash-lite failover)
+export const generateGeminiContent = async (prompt, systemInstruction = '', options = {}) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+
+  const primaryModel = process.env.GEMINI_MODEL || options.preferredModel || DEFAULT_GEMINI_MODEL;
+  const secondaryModel =
+    !process.env.GEMINI_MODEL && primaryModel === DEFAULT_GEMINI_MODEL
+      ? FALLBACK_GEMINI_MODEL
+      : !process.env.GEMINI_MODEL && primaryModel === FALLBACK_GEMINI_MODEL
+        ? DEFAULT_GEMINI_MODEL
+        : primaryModel;
+
+  const candidates = [
+    {
+      model: primaryModel,
+      thinkingLevel: options.thinkingLevel || (primaryModel.includes('flash-lite') ? 'minimal' : 'low'),
+    },
+    {
+      model: secondaryModel,
+      thinkingLevel: secondaryModel.includes('flash-lite') ? 'minimal' : 'low',
+    },
+  ];
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const { model, thinkingLevel } = candidates[i];
     const payload = {
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 2048,
+      model,
+      input: prompt,
+      generation_config: {
+        thinking_level: thinkingLevel,
+        max_output_tokens: 2048,
       },
     };
 
     if (systemInstruction) {
-      payload.systemInstruction = { parts: [{ text: systemInstruction }] };
+      payload.system_instruction = systemInstruction;
     }
 
     try {
-      // Attempt 1
-      const res = await postJson(endpoint, payload, AI_LIMITS.AI_TIMEOUT_MS);
-      const text = res.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return text;
-    } catch (err) {
-      console.warn('Gemini API attempt 1 failed, retrying once:', err.message);
-      // Attempt 2 (Retry)
-      try {
-        const res2 = await postJson(endpoint, payload, AI_LIMITS.AI_TIMEOUT_MS);
-        const text2 = res2.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text2) return text2;
-      } catch (err2) {
-        console.warn('Gemini API retry failed, falling back to local reasoning engine:', err2.message);
+      const res = await postGeminiInteraction(apiKey, payload, AI_LIMITS.AI_TIMEOUT_MS);
+      const text = extractInteractionText(res);
+      if (text) {
+        if (options.meta && typeof options.meta === 'object') {
+          options.meta.model = model;
+        }
+        return text;
       }
+    } catch (err) {
+      const nextNote =
+        i === 0
+          ? candidates[1].model !== model
+            ? `falling back to ${candidates[1].model}`
+            : 'retrying once'
+          : 'falling back to local reasoning engine';
+      console.warn(`Gemini API (${model}) attempt ${i + 1} failed, ${nextNote}:`, err.message);
     }
   }
 
-  // High-Fidelity Local AI Reasoning Fallback (when no GEMINI_API_KEY is supplied)
+  // High-Fidelity Local AI Reasoning Fallback (when no GEMINI_API_KEY is supplied or API is unreachable)
   return null;
 };
 
@@ -201,7 +290,8 @@ ${stdin}
 
 Debug this program and output the JSON fix.`;
 
-  let geminiOutput = await generateGeminiContent(userPrompt, systemPrompt);
+  const geminiMeta = {};
+  let geminiOutput = await generateGeminiContent(userPrompt, systemPrompt, { meta: geminiMeta });
   let parsedResult = null;
 
   if (geminiOutput) {
@@ -219,13 +309,14 @@ Debug this program and output the JSON fix.`;
 
   // If parsedResult is valid structured JSON
   if (parsedResult && parsedResult.summary && parsedResult.fixedCode) {
+    const usedModel = geminiMeta.model || getActiveGeminiModel();
     return {
       summary: parsedResult.summary,
       cause: parsedResult.cause || 'Identified runtime or syntax anomaly in the execution stream.',
       fixedCode: parsedResult.fixedCode,
       steps: Array.isArray(parsedResult.steps) ? parsedResult.steps : ['Applied targeted bug fix.'],
       errorLines,
-      provider: 'Google Gemini 1.5 Flash',
+      provider: formatGeminiProviderLabel(usedModel),
     };
   }
 
@@ -327,7 +418,10 @@ ${prefixLines}
 Code after cursor:
 ${suffixLines}`;
 
-  let geminiOutput = await generateGeminiContent(prompt, 'You are an inline code autocomplete engine.');
+  let geminiOutput = await generateGeminiContent(prompt, 'You are an inline code autocomplete engine.', {
+    preferredModel: process.env.GEMINI_SUGGEST_MODEL || FALLBACK_GEMINI_MODEL,
+    thinkingLevel: 'minimal',
+  });
   let continuation = '';
 
   if (geminiOutput) {

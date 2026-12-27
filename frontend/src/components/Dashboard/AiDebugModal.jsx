@@ -38,7 +38,7 @@ export const AiDebugModal = ({
               <div className="ai-title-row">
                 <h3 className="ai-modal-title font-brand">CodeHive AI Debugger</h3>
                 <span className="ai-provider-badge font-code">
-                  {debugResult.provider || 'Gemini 1.5 Flash'}
+                  {debugResult.provider || 'Gemini 3.8 Flash'}
                 </span>
               </div>
               <p className="ai-modal-subtitle">

@@ -12,9 +12,10 @@ const getHeaders = (idToken) => {
 };
 
 // 1. AI Debug: Explain execution error and generate structured code fix
-export const debugCodeAPI = async ({ code, language, stderr, stdin = '', idToken }) => {
+export const debugCodeAPI = async ({ code, language, stderr, error, stdin = '', idToken }) => {
+  const resolvedStderr = stderr || error;
   if (!code) throw new Error('Source code is required for AI debugging.');
-  if (!stderr) throw new Error('Error output (stderr) is required for AI debugging.');
+  if (!resolvedStderr) throw new Error('Error output (stderr) is required for AI debugging.');
 
   const res = await fetch(`${BACKEND_URL}/api/ai/debug`, {
     method: 'POST',
@@ -22,7 +23,7 @@ export const debugCodeAPI = async ({ code, language, stderr, stdin = '', idToken
     body: JSON.stringify({
       code,
       language,
-      stderr,
+      stderr: resolvedStderr,
       stdin,
     }),
   });

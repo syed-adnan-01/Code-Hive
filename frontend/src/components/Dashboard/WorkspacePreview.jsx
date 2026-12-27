@@ -835,7 +835,8 @@ export const WorkspacePreview = () => {
       const res = await debugCodeAPI({
         code: currentCode,
         language: selectedLanguage.key || selectedLanguage.monaco,
-        error: errorText,
+        stderr: errorText,
+        stdin,
         idToken,
       });
 
@@ -847,7 +848,7 @@ export const WorkspacePreview = () => {
     } finally {
       setIsAiAnalyzing(false);
     }
-  }, [activeFileId, code, collabYText, currentUser, executionResult, files, isAiAnalyzing, selectedLanguage, userToken]);
+  }, [activeFileId, code, collabYText, currentRoom?.id, currentUser, executionResult, files, isAiAnalyzing, selectedLanguage, stdin, userToken]);
 
   // Apply AI Fix to editor and sync across collaborators
   const handleApplyAiFix = useCallback((fixedCode) => {
