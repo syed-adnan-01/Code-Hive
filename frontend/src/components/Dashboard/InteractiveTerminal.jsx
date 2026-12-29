@@ -21,6 +21,9 @@ export const InteractiveTerminal = forwardRef(({
   const wsRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
   const pendingCommandRef = useRef(null);
+  const recentOutputRef = useRef('');
+
+  const stripAnsi = (str = '') => str.replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07]*\x07)/g, '');
 
   const [connectionStatus, setConnectionStatus] = useState('connecting'); // 'connecting' | 'connected' | 'disconnected'
   const [isRunning, setIsRunning] = useState(false);
@@ -95,6 +98,7 @@ export const InteractiveTerminal = forwardRef(({
         fitAddonRef.current?.fit();
       } catch (_) {}
     },
+    getRecentOutput: () => recentOutputRef.current.trim(),
   }));
 
   // Update running status and notify parent
@@ -111,6 +115,7 @@ export const InteractiveTerminal = forwardRef(({
       xtermInstance.current?.write('\r\n\x1b[33m[Viewers cannot execute code.]\x1b[0m\r\n');
       return;
     }
+    recentOutputRef.current = '';
 
     const cols = xtermInstance.current?.cols || 80;
     const rows = xtermInstance.current?.rows || 24;
@@ -144,6 +149,7 @@ export const InteractiveTerminal = forwardRef(({
 
   // Clear terminal screen and buffer
   const clearTerminal = () => {
+    recentOutputRef.current = '';
     if (xtermInstance.current) {
       xtermInstance.current.clear();
       xtermInstance.current.reset();
@@ -191,6 +197,7 @@ export const InteractiveTerminal = forwardRef(({
           const msg = JSON.parse(event.data);
           if (msg.type === 'output' && xtermInstance.current) {
             xtermInstance.current.write(msg.data);
+            recentOutputRef.current = (recentOutputRef.current + stripAnsi(msg.data)).slice(-8000);
           } else if (msg.type === 'status') {
             updateRunning(!!msg.running);
           } else if (msg.type === 'exit') {

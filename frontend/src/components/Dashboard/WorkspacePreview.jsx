@@ -830,7 +830,14 @@ export const WorkspacePreview = () => {
       const idToken = await getAuthTokenForRoom(currentRoom?.id, currentUser);
       const activeFile = files[activeFileId] || Object.values(files)[0];
       const currentCode = collabYText ? collabYText.toString() : (activeFile?.text || code);
-      const errorText = executionResult?.stderr || executionResult?.compile_output || (executionResult?.status?.description ? `Status: ${executionResult.status.description}` : 'Execution failed');
+      const ptyOutput = interactiveTermRef.current?.getRecentOutput?.() || '';
+      const hasFailedStatus = executionResult?.status && executionResult.status.id !== 3;
+      const errorText =
+        executionResult?.stderr ||
+        executionResult?.compile_output ||
+        (hasFailedStatus ? `Status: ${executionResult.status.description}` : '') ||
+        (ptyOutput ? `Terminal output:\n${ptyOutput}` : '') ||
+        'Inspect the active source code for syntax errors, runtime bugs, or potential issues and suggest a clean fix.';
 
       const res = await debugCodeAPI({
         code: currentCode,
@@ -1028,7 +1035,11 @@ export const WorkspacePreview = () => {
               type="button"
               className={`btn-ai-toggle font-brand ${enableAiSuggestions ? 'active' : ''}`}
               onClick={() => setEnableAiSuggestions(!enableAiSuggestions)}
-              title={enableAiSuggestions ? 'AI Inline Suggestions Enabled (Tab to accept)' : 'AI Inline Suggestions Disabled'}
+              title={
+                enableAiSuggestions
+                  ? 'AI Inline Suggestions Enabled (Tab to accept) — use AI Debug in the terminal bar for error fixes'
+                  : 'AI Inline Suggestions Disabled — use AI Debug in the terminal bar for error fixes'
+              }
             >
               <Sparkles size={13} className={enableAiSuggestions ? 'text-amber animate-pulse' : 'text-slate'} />
               <span className="btn-label-desktop">AI {enableAiSuggestions ? 'ON' : 'OFF'}</span>

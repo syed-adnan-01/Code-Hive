@@ -46,6 +46,12 @@ export const TerminalPanel = ({
   const termRef = interactiveTermRef || internalTermRef;
 
   const isReadOnly = userRole === 'viewer';
+  const hasConsoleError = Boolean(
+    executionResult &&
+      (executionResult.stderr ||
+        executionResult.compile_output ||
+        (executionResult.status && executionResult.status.id !== 3))
+  );
 
   // Automatically switch to console tab if batch execution starts or finishes
   useEffect(() => {
@@ -208,6 +214,19 @@ export const TerminalPanel = ({
 
         {/* Header Action Buttons */}
         <div className="header-actions">
+          {!isReadOnly && onExplainError && (
+            <button
+              type="button"
+              className={`btn-terminal-ai-explain font-brand ${hasConsoleError ? 'has-error' : ''}`}
+              onClick={onExplainError}
+              disabled={isAiAnalyzing}
+              title="Open CodeHive AI Debugger to diagnose errors or review active code"
+            >
+              <Sparkles size={13} className="text-amber" />
+              <span>{isAiAnalyzing ? 'AI Analyzing...' : hasConsoleError ? 'Explain with AI' : 'AI Debug'}</span>
+            </button>
+          )}
+
           {activeTab === 'terminal' ? (
             <>
               {isPtyRunning && !isReadOnly && (
@@ -245,22 +264,6 @@ export const TerminalPanel = ({
             </>
           ) : (
             <>
-              {executionResult &&
-                (executionResult.stderr ||
-                  executionResult.compile_output ||
-                  (executionResult.status && executionResult.status.id !== 3)) && (
-                  <button
-                    type="button"
-                    className="btn-terminal-ai-explain font-brand"
-                    onClick={onExplainError}
-                    disabled={isAiAnalyzing}
-                    title="Ask CodeHive AI to diagnose error and generate diff fix"
-                  >
-                    <Sparkles size={13} className="text-amber" />
-                    <span>{isAiAnalyzing ? 'AI Analyzing...' : 'Explain with AI'}</span>
-                  </button>
-                )}
-
               <button
                 className="btn-terminal-run font-brand"
                 onClick={onRunCode}
@@ -827,6 +830,10 @@ export const TerminalPanel = ({
           background: rgba(245, 158, 11, 0.18);
           color: #fbbf24;
           border-color: rgba(245, 158, 11, 0.5);
+        }
+        .btn-terminal-ai-explain.has-error {
+          border-color: #f59e0b;
+          box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
         }
         .btn-terminal-ai-explain:hover:not(:disabled) {
           background: #f59e0b;
